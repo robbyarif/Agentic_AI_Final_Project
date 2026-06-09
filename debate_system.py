@@ -684,7 +684,7 @@ class GrokAgent:
             return self._call(self.model, messages)
         except Exception as primary_error:
             if not IS_GROQ:
-                return f"[{self.agent_name} call to Grok failed]: {primary_error}"
+                raise RuntimeError(f"{self.agent_name} call to Grok failed: {primary_error}") from primary_error
             print(f"[Fallback Active] Primary model {self.model} failed: {primary_error}")
 
         # --- Groq fallback chain (skip models already tried as primary) ---
@@ -704,8 +704,8 @@ class GrokAgent:
                 print(f"  → {model} also failed: {fallback_error}")
                 last_error = fallback_error
 
-        return (
-            f"[{self.agent_name} call failed]: All fallback models exhausted. "
+        raise RuntimeError(
+            f"{self.agent_name} call failed: All fallback models exhausted. "
             f"Last error: {last_error}"
         )
 
