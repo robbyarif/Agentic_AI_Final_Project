@@ -20,6 +20,7 @@ from debate_system import (
     FINMIND_API_TOKEN,
     calculate_rigorous_metrics,
 )
+from debate_graph import debate_graph
 
 # ── 1. STATIC ASSET SETUP ────────────────────────────────────────────────────
 def _setup_assets():
@@ -1074,95 +1075,81 @@ async def run_system_debate():
         agent_supervisor = GrokAgent(SUPERVISOR_PROMPT,        'Portfolio Manager ⚖️')
         data_packet      = stock_info['data_packet']
 
-        # ROUND 1 — CATHIE
-        await write_log('Round 1 ▸ Cathie Wood building technical momentum thesis...')
-        cathie_card.classes('pulse-blue glow-blue', remove='border-transparent')
-        cathie_status.classes('visible', remove='invisible')
-        r1_cathie_q = (
-            f"Complete stock data for {ticker}:\n{data_packet}\n"
-            "Present your Round 1 technical analysis and BUY stance."
-        )
-        r1_cathie_a = await asyncio.to_thread(agent_tech.reply, r1_cathie_q)
-        cathie_card.classes('border-transparent', remove='pulse-blue glow-blue')
-        cathie_status.classes('invisible', remove='visible')
-        await stream_text(cathie_speech, r1_cathie_a)
-        await write_log('Round 1 ▸ Cathie Wood report compiled ✔')
+        # Define GUI callbacks
+        async def on_node_start(node_name: str, state):
+            round_num = state["rounds_completed"] + 1
+            if node_name == "tech_analyst":
+                await write_log(f"Round {round_num} ▸ Cathie Wood building technical momentum thesis...")
+                cathie_card.classes('pulse-blue glow-blue', remove='border-transparent')
+                cathie_status.classes('visible', remove='invisible')
+            elif node_name == "red_teamer":
+                await write_log(f"Round {round_num} ▸ Michael Burry analyzing valuation & contrarian signals...")
+                burry_card.classes('pulse-green glow-green', remove='border-transparent')
+                burry_status.classes('visible', remove='invisible')
+            elif node_name == "supervisor":
+                _show(verdict_panel)
+                await write_log("Submitting to PM Chairman...")
+                await write_log("Weighing all arguments, data audit, and institutional signals...")
+                verdict_card.classes('pulse-gold glow-gold', remove='border-transparent')
+                verdict_status.classes('visible', remove='invisible')
 
-        # ROUND 1 — BURRY
-        await write_log('Round 1 ▸ Michael Burry analyzing valuation & contrarian signals...')
-        burry_card.classes('pulse-green glow-green', remove='border-transparent')
-        burry_status.classes('visible', remove='invisible')
-        r1_burry_q = (
-            f"Stock data for {ticker}:\n{data_packet}\n"
-            f"Cathie Wood argues:\n{r1_cathie_a}\n\n"
-            "Present your Round 1 contrarian analysis and rebut her points."
-        )
-        r1_burry_a = await asyncio.to_thread(agent_fund.reply, r1_burry_q)
-        burry_card.classes('border-transparent', remove='pulse-green glow-green')
-        burry_status.classes('invisible', remove='visible')
-        await stream_text(burry_speech, r1_burry_a)
-        await write_log('Round 1 ▸ Michael Burry report compiled ✔')
+        async def on_node_end(node_name: str, result: str, state):
+            if node_name == "tech_analyst":
+                cathie_card.classes('border-transparent', remove='pulse-blue glow-blue')
+                cathie_status.classes('invisible', remove='visible')
+                await stream_text(cathie_speech, result)
+                await write_log(f"Round {state['rounds_completed'] + 1} ▸ Cathie Wood report compiled ✔")
+            elif node_name == "red_teamer":
+                burry_card.classes('border-transparent', remove='pulse-green glow-green')
+                burry_status.classes('invisible', remove='visible')
+                await stream_text(burry_speech, result)
+                await write_log(f"Round {state['rounds_completed'] + 1} ▸ Michael Burry report compiled ✔")
+            elif node_name == "supervisor":
+                verdict_card.classes('border-transparent', remove='pulse-gold glow-gold')
+                verdict_status.classes('invisible', remove='visible')
+                await stream_text(verdict_speech, result)
+                await write_log("Supervisor verdict compiled ✔")
 
-        # ROUND 2 — CATHIE
-        await write_log('Round 2 ▸ Cathie Wood counter-rebuttal...')
-        cathie_card.classes('pulse-blue glow-blue', remove='border-transparent')
-        cathie_status.classes('visible', remove='invisible')
-        r2_cathie_q = (
-            f"Burry rebutted:\n{r1_burry_a}\n\n"
-            "Perform your final rebuttal and firmly defend your BUY recommendation."
-        )
-        r2_cathie_a = await asyncio.to_thread(
-            agent_tech.reply, r2_cathie_q,
-            [{'role': 'user', 'content': r1_cathie_q}, {'role': 'assistant', 'content': r1_cathie_a}]
-        )
-        cathie_card.classes('border-transparent', remove='pulse-blue glow-blue')
-        cathie_status.classes('invisible', remove='visible')
-        await stream_text(cathie_speech, r2_cathie_a)
-        await write_log('Round 2 ▸ Cathie Wood rebuttal done ✔')
+        # Initialize graph state
+        initial_state = {
+            "stock_id": ticker,
+            "current_price": stock_info['current_price'],
+            "change_desc": stock_info['change_desc'],
+            "data_packet": data_packet,
+            "metrics": stock_info['metrics'],
+            "actual_date": stock_info['actual_date'],
+            "rounds_completed": 0,
+            "max_rounds": 2,
+            "mode": "gui",
+            "history_tech": [],
+            "history_fund": [],
+            "tech_reply": "",
+            "fund_reply": "",
+            "supervisor_verdict": "",
+            "tech_replies": [],
+            "fund_replies": [],
+            "supervisor_verdicts": [],
+            "final_decision": "HOLD",
+            "is_deadlock": False,
+        }
 
-        # ROUND 2 — BURRY
-        await write_log('Round 2 ▸ Michael Burry final risk summary...')
-        burry_card.classes('pulse-green glow-green', remove='border-transparent')
-        burry_status.classes('visible', remove='invisible')
-        r2_burry_q = (
-            f"Cathie rebutted:\n{r2_cathie_a}\n\n"
-            "Perform your final rebuttal and summarize your contrarian/risk warning."
-        )
-        r2_burry_a = await asyncio.to_thread(
-            agent_fund.reply, r2_burry_q,
-            [{'role': 'user', 'content': r1_burry_q}, {'role': 'assistant', 'content': r1_burry_a}]
-        )
-        burry_card.classes('border-transparent', remove='pulse-green glow-green')
-        burry_status.classes('invisible', remove='visible')
-        await stream_text(burry_speech, r2_burry_a)
-        await write_log('Round 2 ▸ Burry risk thesis complete. Submitting to PM Chairman...')
-        await asyncio.sleep(0.7)
+        config = {
+            "configurable": {
+                "agent_tech": agent_tech,
+                "agent_fund": agent_fund,
+                "agent_supervisor": agent_supervisor,
+                "on_node_start": on_node_start,
+                "on_node_end": on_node_end,
+            }
+        }
 
-        # ── STATE: Verdict ────────────────────────────────────────────────
-        _show(verdict_panel)
-        verdict_speech.set_content('*Weighing all arguments, data audit, and institutional signals...*')
-        verdict_card.classes('pulse-gold glow-gold', remove='border-transparent')
-        verdict_status.classes('visible', remove='invisible')
+        # Run the graph
+        final_state = await debate_graph.ainvoke(initial_state, config)
 
-        transcript = (
-            f"Stock Ticker: {ticker} | Price: {stock_info['current_price']} TWD | Date: {ledger.current_date}\n\n"
-            f"## Debate History:\n"
-            f"1. [Round 1 - Cathie Wood]:\n{r1_cathie_a}\n\n"
-            f"2. [Round 1 - Michael Burry]:\n{r1_burry_a}\n\n"
-            f"3. [Round 2 - Cathie Wood]:\n{r2_cathie_a}\n\n"
-            f"4. [Round 2 - Michael Burry]:\n{r2_burry_a}\n"
-        )
-        pm_verdict = await asyncio.to_thread(
-            agent_supervisor.reply,
-            f"Review the debate and write your final decision report:\n{transcript}"
-        )
-        verdict_card.classes('border-transparent', remove='pulse-gold glow-gold')
-        verdict_status.classes('invisible', remove='visible')
-        await stream_text(verdict_speech, pm_verdict)
+        is_dl = final_state["is_deadlock"]
+        final_decision = final_state["final_decision"]
+        pm_verdict = final_state["supervisor_verdict"]
 
-        # Parse decision
-        is_dl = 'DEADLOCK' in pm_verdict.upper() or 'NO CONSENSUS' in pm_verdict.upper()
-        final_decision = 'HOLD'
         if is_dl:
             global _arb_choice
             _arb_choice = None
@@ -1282,7 +1269,7 @@ def _process_date_change(new_date: str):
 # ── 12. LAUNCH ────────────────────────────────────────────────────────────────
 ui.run(
     title='FinMind x Grok Multi-Agent Stocks Terminal',
-    port=8080,
+    port=8085,
     dark=True,
     reload=False,
 )

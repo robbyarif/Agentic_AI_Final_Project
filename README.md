@@ -1,16 +1,20 @@
 # 🤖 FinMind × Grok/Groq — Multi-Agent Stock Debate System
 
-A multi-agent AI system for Taiwan stock market analysis. Two legendary investment personas (**Cathie Wood** and **Michael Burry**) engage in a structured two-round debate over real FinMind market data, with a **Portfolio Manager** chairman delivering the final verdict.
+A state-of-the-art multi-agent AI system for Taiwan stock market analysis built on **LangGraph**. Two legendary investment personas (**Cathie Wood** and **Michael Burry**) engage in a structured debate over real-time FinMind market data, overseen by a **Portfolio Manager** chairman who delivers the final verdict.
 
 ---
 
 ## ✨ Features
 
-- **Multi-Agent Debate**: Cathie Wood (BUY momentum) vs. Michael Burry (SELL/contrarian) — 2 rounds
-- **Real-Time Data via FinMind**: Technical (price/MA), Institutional flows, Valuation (PER/PBR), Margin trading, Monthly revenue, and **Stock News**
-- **Time-Travel Simulation**: Simulate historical trading decisions with a virtual 1M TWD portfolio ledger
-- **NiceGUI Web Dashboard**: One-page glassmorphism UI with live typewriter animations for the debate
-- **CLI Mode**: Full terminal interface with ANSI colors, all in English
+- **LangGraph StateGraph Workflow**: Visualizable, modular agent routing that handles technical analysis, contrarian feedback, supervisor reviews, and final decision synthesis.
+- **Multi-Agent Persona-Driven Debate**:
+  - **Cathie Wood (Technical & Momentum)**: Focuses on MA trends (5MA, 20MA), volume-price breakthroughs, and margin sentiment.
+  - **Michael Burry (Contrarian & Fundamentals)**: Audits institutional flows, valuation metrics (PER/PBR), and revenue growth deceleration.
+- **Supervisor/PM Arbitration**: Adjudicates the debate, audits data reliability (flagging discrepancies like flat 0% YoY revenue data or disproportionate flows), and generates the final decision report.
+- **Human-in-the-Loop (HITL)**: Automatically detects deadlocks/lack of consensus and halts to prompt the user (via CLI input or a persistent Web UI modal) to render the final verdict.
+- **Real-Time Taiwan Stock Data**: Integrates FinMind API to gather technicals, institutional investors, valuations, margin trading, revenue growth, and news.
+- **Time-Travel Portfolio Ledger**: Simulate historical trading decisions on any historical date with a virtual 1M TWD portfolio ledger.
+- **Modern Web Dashboard**: Sleek NiceGUI glassmorphism UI with live typescript/typewriter animations.
 
 ---
 
@@ -40,7 +44,8 @@ Then edit `.env` and fill in your API key:
 ```bash
 python gui.py
 ```
-Then open [http://localhost:8080](http://localhost:8080) in your browser.
+Then open [http://localhost:8080](http://localhost:8080) in your browser. 
+*(If port `8080` is in use, modify the `port` argument in the `ui.run` call at the bottom of [gui.py](file:///home/robby/workspace/Agentic_AI_Final_Project/gui.py).)*
 
 **CLI mode:**
 ```bash
@@ -49,41 +54,47 @@ python debate_system.py
 
 ---
 
-## 📁 Project Structure
+## 📁 Project Structure & Core Architecture
 
 ```
 agent-project/
-├── debate_system.py     # Core CLI debate engine + PortfolioLedger
-├── gui.py               # NiceGUI one-page web dashboard
+├── debate_graph.py      # LangGraph StateGraph pipeline & state definition
+├── debate_system.py     # Core CLI debate engine + CLI node callbacks
+├── gui.py               # NiceGUI one-page web dashboard + Async node callbacks
+├── prompts.py           # Specialized system prompts for the analysts & supervisor
 ├── requirements.txt     # Python dependencies
 ├── portfolio.json       # Virtual trading ledger (auto-created)
 ├── .env.example         # API key template — copy to .env and fill in
 └── assets/              # Avatar images for the web UI
 ```
 
+### Shared State Graph (`debate_graph.py`)
+
+Both the CLI and GUI share the same LangGraph state workflow:
+
+```mermaid
+graph TD
+    START --> tech_analyst[Technical Analyst Node]
+    tech_analyst --> red_teamer[Red Teamer Node]
+    red_teamer --> supervisor[Supervisor Node]
+    supervisor --> router{Supervisor Router}
+    router -- "CONTINUE_DEBATE: YES" --> tech_analyst
+    router -- "CONTINUE_DEBATE: NO / MAX_ROUNDS" --> decision_synthesis[Decision Synthesis Node]
+    decision_synthesis --> END
+```
+
 ---
 
-## 🔑 API Keys Required
+## 🎮 CLI vs. GUI Process Comparison
 
-| Service | Purpose | Where to Get |
-|---|---|---|
-| Groq or xAI Grok | LLM inference for all agents | [console.groq.com](https://console.groq.com/) / [console.x.ai](https://console.x.ai/) |
-| FinMind *(optional)* | Taiwan stock data | [finmindtrade.com](https://finmindtrade.com/) |
-
-> **⚠️ Never commit your `.env` file!** It is listed in `.gitignore`.
-
----
-
-## 🎮 How to Use
-
-1. Open the Web UI and set the **Simulated Date** using Time-Warp controls
-2. Enter a **Taiwan stock ticker** (e.g. `2330`, `2317`, `2454`)
-3. Click **🔥 DEBATE** — the system will:
-   - Download real FinMind data for the selected date
-   - Show a live terminal log of the download progress
-   - Run the 2-round AI debate with typewriter animations
-   - Display the Portfolio Manager's final verdict (BUY / SELL / HOLD)
-   - Automatically execute a virtual trade in your ledger
+| Feature | CLI Mode (`debate_system.py`) | Web UI Mode (`gui.py`) |
+| :--- | :--- | :--- |
+| **Workflow Engine** | [debate_graph](file:///home/robby/workspace/Agentic_AI_Final_Project/debate_graph.py) | [debate_graph](file:///home/robby/workspace/Agentic_AI_Final_Project/debate_graph.py) |
+| **Max Rounds** | Up to **5 rounds** (dynamic early-exit) | Fixed **2 rounds** (Pitch + Rebuttal) |
+| **Supervisor Adjudication** | Reviews at the end of *every* round | Evaluates *once* at the end of Round 2 |
+| **Agent Personas** | Standard financial roles | Cathie Wood 📈 vs. Michael Burry 💼 (concise responses) |
+| **HITL Arbitration** | CLI prompt input (`1`/`2`/`3`) | Interactive persistent modal dialog |
+| **Features** | Clean terminal ANSI color output | Data preview countdown, news links, ledger table |
 
 ---
 
@@ -95,4 +106,6 @@ openai
 python-dotenv
 pandas
 FinMind
+langgraph
+langchain_core
 ```

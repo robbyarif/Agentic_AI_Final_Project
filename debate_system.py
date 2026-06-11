@@ -5,9 +5,11 @@ import json
 from datetime import datetime, timedelta
 import pandas as pd
 from dotenv import load_dotenv
+import asyncio
 from openai import OpenAI
 from FinMind.data import DataLoader
 from prompts import TECHNICAL_ANALYST_PROMPT, FUNDAMENTAL_CHIP_PROMPT, SUPERVISOR_PROMPT
+from debate_graph import debate_graph
 
 # Force standard output to use UTF-8 to prevent cp950/Big5 encoding crashes on Windows console when printing emojis
 if sys.platform.startswith("win"):
@@ -710,10 +712,9 @@ class GrokAgent:
         )
 
 
-def run_debate_flow(stock_info: dict):
-    """Execute the multi-agent debate (up to MAX_DEBATE_ROUNDS) with supervisor early-exit."""
+async def run_debate_flow(stock_info: dict):
+    """Execute the multi-agent debate (up to MAX_DEBATE_ROUNDS) using LangGraph with supervisor early-exit."""
     data_packet       = stock_info["data_packet"]
-    data_packet_short = _truncate_data_packet(data_packet)
     stock_id          = stock_info["stock_id"]
     metrics           = stock_info["metrics"]
 
@@ -740,111 +741,76 @@ def run_debate_flow(stock_info: dict):
     print(f"{Colors.CYAN}Max Rounds: {MAX_DEBATE_ROUNDS} (Supervisor may exit early){Colors.ENDC}")
     print(f"{Colors.HEADER}{'='*68}{Colors.ENDC}\n")
 
-    # --- State tracking across rounds ---
-    tech_reply        = ""
-    fund_reply        = ""
-    supervisor_verdict = ""
-    # Rolling history — capped at last 2 turns (4 messages) per agent to control token growth
-    history_tech: list = []
-    history_fund: list = []
-    rounds_completed  = 0
+    # Define CLI callbacks for LangGraph execution
+    async def on_node_start_cli(node_name: str, state):
+        round_num = state["rounds_completed"] + 1
+        if node_name == "tech_analyst":
+            print(f"{Colors.BOLD}{Colors.BLUE}[Round {round_num}: Lead Analyst 📈 - Technical & Momentum Analysis]{Colors.ENDC}")
+        elif node_name == "red_teamer":
+            print(f"{Colors.BOLD}{Colors.GREEN}[Round {round_num}: Red Teamer 💼 - Contrarian Analysis & Challenge]{Colors.ENDC}")
+        elif node_name == "supervisor":
+            print(f"{Colors.BOLD}{Colors.CYAN}[⚖️  Supervisor reviewing Round {round_num} — compiling verdict...]{Colors.ENDC}")
+            
+    async def on_node_end_cli(node_name: str, result: str, state):
+        if node_name == "tech_analyst":
+            print(f"{result}\n")
+            print(f"{Colors.BLUE}{'-'*68}{Colors.ENDC}\n")
+        elif node_name == "red_teamer":
+            print(f"{result}\n")
+            print(f"{Colors.GREEN}{'-'*68}{Colors.ENDC}\n")
+        elif node_name == "supervisor":
+            print(f"\n{'='*70}")
+            print(f"{Colors.BOLD}{Colors.HEADER}  ⚖️  INVESTMENT COMMITTEE CHAIRMAN — ROUND {state['rounds_completed']} VERDICT{Colors.ENDC}")
+            print(f"{'='*70}")
+            print(f"{Colors.BOLD}{result}{Colors.ENDC}")
+            print(f"{'='*70}\n")
+            
+            # Print transition logs
+            verdict_upper = result.upper()
+            if "CONTINUE_DEBATE: NO" in verdict_upper or state["rounds_completed"] == state["max_rounds"]:
+                print(f"{Colors.GREEN}[Debate closed after Round {state['rounds_completed']} / {state['max_rounds']}]{Colors.ENDC}\n")
+            else:
+                print(f"{Colors.WARNING}[Supervisor: proceeding to Round {state['rounds_completed'] + 1} / {state['max_rounds']}]{Colors.ENDC}\n")
 
-    for round_num in range(1, MAX_DEBATE_ROUNDS + 1):
-        # Round 1 uses full packet; subsequent rounds use the trimmed version
-        packet_ref = data_packet if round_num == 1 else data_packet_short
+    # Initialize graph state
+    initial_state = {
+        "stock_id": stock_id,
+        "current_price": stock_info["current_price"],
+        "change_desc": stock_info["change_desc"],
+        "data_packet": data_packet,
+        "metrics": metrics,
+        "actual_date": stock_info["actual_date"],
+        "rounds_completed": 0,
+        "max_rounds": MAX_DEBATE_ROUNDS,
+        "mode": "cli",
+        "history_tech": [],
+        "history_fund": [],
+        "tech_reply": "",
+        "fund_reply": "",
+        "supervisor_verdict": "",
+        "tech_replies": [],
+        "fund_replies": [],
+        "supervisor_verdicts": [],
+        "final_decision": "HOLD",
+        "is_deadlock": False,
+    }
 
-        # ------------------------------------------------------------------ #
-        #  LEAD ANALYST TURN                                                  #
-        # ------------------------------------------------------------------ #
-        print(f"{Colors.BOLD}{Colors.BLUE}[Round {round_num}: Lead Analyst 📈 - Technical & Momentum Analysis]{Colors.ENDC}")
+    config = {
+        "configurable": {
+            "agent_tech": agent_tech,
+            "agent_fund": agent_fund,
+            "agent_supervisor": agent_supervisor,
+            "on_node_start": on_node_start_cli,
+            "on_node_end": on_node_end_cli,
+        }
+    }
 
-        if round_num == 1:
-            tech_input = (
-                f"Here is the complete stock data packet for {stock_id}:\n{packet_ref}\n\n"
-                f"Please present your Round 1 technical analysis and issue your BUY, HOLD, or SELL stance with reasoning."
-            )
-        else:
-            tech_input = (
-                f"[Round {round_num} — Red Teamer's last argument]\n{fund_reply}\n\n"
-                f"[Abbreviated data reference — full tables provided in Round 1]\n{packet_ref}\n\n"
-                f"Please rebut the Red Teamer's specific points using hard numbers. "
-                f"Defend or revise your stance and clearly state your final recommendation."
-            )
+    # Execute the graph
+    final_state = await debate_graph.ainvoke(initial_state, config)
 
-        tech_reply = agent_tech.reply(tech_input, history_tech)
-        print(f"{tech_reply}\n")
-        print(f"{Colors.BLUE}{'-'*68}{Colors.ENDC}\n")
-
-        # Update rolling history (keep last 2 turns = 4 messages)
-        history_tech.append({"role": "user",      "content": tech_input})
-        history_tech.append({"role": "assistant",  "content": tech_reply})
-        history_tech = history_tech[-4:]
-
-        # ------------------------------------------------------------------ #
-        #  RED TEAMER TURN                                                    #
-        # ------------------------------------------------------------------ #
-        print(f"{Colors.BOLD}{Colors.GREEN}[Round {round_num}: Red Teamer 💼 - Contrarian Analysis & Challenge]{Colors.ENDC}")
-
-        if round_num == 1:
-            fund_input = (
-                f"Here is the stock data packet for {stock_id}:\n{packet_ref}\n\n"
-                f"The Lead Analyst has presented the following analysis:\n{tech_reply}\n\n"
-                f"Please present your Round 1 contrarian analysis based on valuations and institutional flows, "
-                f"and challenge the Lead Analyst's stance or point out potential tail risks."
-            )
-        else:
-            fund_input = (
-                f"[Round {round_num} — Lead Analyst's rebuttal]\n{tech_reply}\n\n"
-                f"[Abbreviated data reference — full tables provided in Round 1]\n{packet_ref}\n\n"
-                f"DO NOT repeat your Round 1 arguments. Add only NEW evidence or angles. "
-                f"State your final verdict in one sentence with one key number."
-            )
-
-        fund_reply = agent_fund.reply(fund_input, history_fund)
-        print(f"{fund_reply}\n")
-        print(f"{Colors.GREEN}{'-'*68}{Colors.ENDC}\n")
-
-        # Update rolling history
-        history_fund.append({"role": "user",      "content": fund_input})
-        history_fund.append({"role": "assistant",  "content": fund_reply})
-        history_fund = history_fund[-4:]
-
-        rounds_completed = round_num
-
-        # ------------------------------------------------------------------ #
-        #  SUPERVISOR MID-ROUND VERDICT                                       #
-        # ------------------------------------------------------------------ #
-        print(f"{Colors.BOLD}{Colors.CYAN}[⚖️  Supervisor reviewing Round {round_num} — compiling verdict...]{Colors.ENDC}")
-
-        supervisor_input = (
-            f"You are reviewing Round {round_num} of {MAX_DEBATE_ROUNDS} maximum rounds.\n\n"
-            f"Stock: {stock_id} | Price: {stock_info['current_price']} TWD | Date: {stock_info['actual_date']}\n\n"
-            f"--- Round {round_num} Lead Analyst ---\n{tech_reply}\n\n"
-            f"--- Round {round_num} Red Teamer ---\n{fund_reply}\n\n"
-            f"--- Previous Supervisor Verdict (if any) ---\n{supervisor_verdict if supervisor_verdict else 'N/A (first round)'}\n\n"
-            f"Instructions:\n"
-            f"1. Issue your updated verdict following the required output structure.\n"
-            f"2. If you have sufficient evidence for a confident final decision, end with: CONTINUE_DEBATE: NO\n"
-            f"3. If more rounds are needed to resolve a genuine disagreement, end with: CONTINUE_DEBATE: YES\n"
-            f"   (Remaining rounds available: {MAX_DEBATE_ROUNDS - round_num})\n"
-            f"4. If this is Round {MAX_DEBATE_ROUNDS} (the last allowed round), you MUST end with: CONTINUE_DEBATE: NO\n"
-        )
-
-        supervisor_verdict = agent_supervisor.reply(supervisor_input)
-
-        print(f"\n{'='*70}")
-        print(f"{Colors.BOLD}{Colors.HEADER}  ⚖️  INVESTMENT COMMITTEE CHAIRMAN — ROUND {round_num} VERDICT{Colors.ENDC}")
-        print(f"{'='*70}")
-        print(f"{Colors.BOLD}{supervisor_verdict}{Colors.ENDC}")
-        print(f"{'='*70}\n")
-
-        # Check supervisor early-exit signal
-        verdict_upper = supervisor_verdict.upper()
-        if "CONTINUE_DEBATE: NO" in verdict_upper or round_num == MAX_DEBATE_ROUNDS:
-            print(f"{Colors.GREEN}[Debate closed after Round {round_num} / {MAX_DEBATE_ROUNDS}]{Colors.ENDC}\n")
-            break
-        else:
-            print(f"{Colors.WARNING}[Supervisor: proceeding to Round {round_num + 1} / {MAX_DEBATE_ROUNDS}]{Colors.ENDC}\n")
+    rounds_completed = final_state["rounds_completed"]
+    supervisor_verdict = final_state["supervisor_verdict"]
+    is_deadlock = final_state["is_deadlock"]
 
     # ---------------------------------------------------------------------- #
     #  FINAL DATA SYNTHESIS LEDGER                                            #
@@ -865,12 +831,6 @@ def run_debate_flow(stock_info: dict):
     # ---------------------------------------------------------------------- #
     #  DEADLOCK DETECTION & HUMAN-IN-THE-LOOP                                 #
     # ---------------------------------------------------------------------- #
-    is_deadlock = (
-        "僵局" in supervisor_verdict
-        or "無共識" in supervisor_verdict
-        or "DEADLOCK" in supervisor_verdict.upper()
-        or "NO CONSENSUS" in supervisor_verdict.upper()
-    )
     hitl_decision = None
 
     if is_deadlock:
@@ -931,7 +891,6 @@ def run_debate_flow(stock_info: dict):
     # ---------------------------------------------------------------------- #
     final_decision = "HOLD"
     if is_deadlock:
-        # hitl_decision is exactly "BUY", "SELL", or "HOLD" — set above
         final_decision = hitl_decision
     else:
         verdict_upper = supervisor_verdict.upper()
@@ -995,7 +954,7 @@ def main():
                     if not stock_info:
                         continue
 
-                    run_debate_flow(stock_info)
+                    asyncio.run(run_debate_flow(stock_info))
 
                 except KeyboardInterrupt:
                     print(f"\n{Colors.WARNING}Returning to mode selection.{Colors.ENDC}")
@@ -1051,7 +1010,7 @@ def main():
                         if not stock_info:
                             continue
 
-                        decision, price = run_debate_flow(stock_info)
+                        decision, price = asyncio.run(run_debate_flow(stock_info))
 
                         if decision == "BUY":
                             print(f"\n{Colors.GREEN}[BUY Signal] Decision is to BUY. Close price: {price} TWD{Colors.ENDC}")
